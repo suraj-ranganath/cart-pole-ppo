@@ -3,12 +3,24 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cart-Pole PPO Visualization</title>
+    <title>Cart-Pole PPO Runtime</title>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <div class="container">
-        <h1>Cart-Pole PPO Training Visualization</h1>
+        <h1>Cart-Pole PPO Runtime</h1>
+
+        <section id="runtime-header" class="runtime-panel neutral" aria-labelledby="runtime-heading">
+            <h2 id="runtime-heading">Runtime status</h2>
+            <dl class="runtime-details">
+                <div><dt>Mode</dt><dd id="runtime-mode">Unavailable</dd></div>
+                <div><dt>Lifecycle</dt><dd id="runtime-lifecycle">Initializing</dd></div>
+                <div><dt>Model</dt><dd id="model-identifier">Unavailable</dd></div>
+                <div><dt>Format</dt><dd id="model-format">Unavailable</dd></div>
+                <div><dt>Backend / provider</dt><dd id="model-backend">Unavailable</dd></div>
+            </dl>
+            <span id="backend-fallback" class="fallback-badge" hidden>fallback</span>
+        </section>
         
         <div class="info-panel">
             <div class="info-item">
@@ -61,7 +73,7 @@
             </div>
         </div>
 
-        <div class="status">
+        <div class="status neutral" role="status" aria-live="polite" aria-atomic="true">
             <span id="status">Starting...</span>
         </div>
     </div>

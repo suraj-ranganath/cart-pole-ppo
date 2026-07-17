@@ -7,6 +7,8 @@ class CartPoleVisualizer {
         
         this.rewardHistory = [];
         this.maxRewards = 100;
+        this.lastRuntime = null;
+        this.transportStale = false;
         
         this.resizeCanvases();
         this.initializeCanvases();
@@ -289,6 +291,86 @@ class CartPoleVisualizer {
         statusEl.textContent = message;
         statusEl.className = 'status' + (type ? ' ' + type : '');
     }
+
+    validateRuntime(runtime) {
+        const modes = new Set(['training', 'example']);
+        const lifecycles = new Set(['initializing', 'ready', 'running', 'degraded', 'failed', 'stopped']);
+        const formats = new Set(['pth', 'pt', 'onnx']);
+        const healthStates = new Set(['pending', 'healthy', 'degraded', 'failed', 'stopped']);
+        const safeToken = /^[a-z0-9][a-z0-9._-]*$/;
+
+        const hasExactKeys = (value, keys) => value && Object.keys(value).length === keys.length
+            && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+
+        if (!hasExactKeys(runtime, ['contract', 'sequence', 'mode', 'lifecycle', 'model', 'health'])
+            || runtime.contract !== 'cart-pole.runtime.v1'
+            || !Number.isInteger(runtime.sequence) || runtime.sequence < 0
+            || !modes.has(runtime.mode) || !lifecycles.has(runtime.lifecycle)) {
+            return false;
+        }
+        const model = runtime.model;
+        const health = runtime.health;
+        if (!hasExactKeys(model, ['identifier', 'format', 'backend', 'provider', 'backendFallback'])
+            || typeof model.backendFallback !== 'boolean'
+            || (model.identifier !== null && (typeof model.identifier !== 'string'
+                || !model.identifier || model.identifier === '.' || model.identifier === '..'
+                || /[\\/\x00-\x1f]/.test(model.identifier)))
+            || (model.format !== null && !formats.has(model.format))
+            || (model.backend !== null && (typeof model.backend !== 'string' || !safeToken.test(model.backend)))
+            || (model.provider !== null && (typeof model.provider !== 'string' || !safeToken.test(model.provider)))) {
+            return false;
+        }
+        return Boolean(hasExactKeys(health, ['load', 'inference'])
+            && healthStates.has(health.load) && healthStates.has(health.inference));
+    }
+
+    runtimePresentation(runtime) {
+        const mode = runtime.mode === 'training' ? 'Training' : 'Example';
+        const presentations = {
+            initializing: { text: 'Initializing', className: 'neutral' },
+            ready: { text: `${mode} ready`, className: 'neutral' },
+            running: { text: runtime.mode === 'training' ? 'Training in progress' : 'Example running', className: 'success' },
+            degraded: { text: `${mode} degraded`, className: 'warning' },
+            failed: { text: `${mode} failed`, className: 'error' },
+            stopped: { text: `${mode} stopped`, className: 'neutral' },
+        };
+        return presentations[runtime.lifecycle];
+    }
+
+    renderRuntime(runtime) {
+        if (!this.validateRuntime(runtime)) {
+            throw new Error('Invalid runtime payload');
+        }
+        if (this.lastRuntime && runtime.sequence <= this.lastRuntime.sequence) {
+            return false;
+        }
+
+        this.lastRuntime = runtime;
+        this.transportStale = false;
+        const presentation = this.runtimePresentation(runtime);
+        document.getElementById('runtime-header').className = `runtime-panel ${presentation.className}`;
+        document.getElementById('runtime-mode').textContent = runtime.mode === 'training' ? 'Training' : 'Example';
+        document.getElementById('runtime-lifecycle').textContent = presentation.text;
+        document.getElementById('model-identifier').textContent = runtime.model.identifier ?? 'Unavailable';
+        document.getElementById('model-format').textContent = runtime.model.format ?? 'Unavailable';
+        const backend = runtime.model.backend;
+        const provider = runtime.model.provider;
+        document.getElementById('model-backend').textContent = backend && provider ? `${backend} / ${provider}` : 'Unavailable';
+        document.getElementById('backend-fallback').hidden = !runtime.model.backendFallback;
+        this.updateStatus(presentation.text, presentation.className);
+        return true;
+    }
+
+    markTransportStale() {
+        this.transportStale = true;
+        if (!this.lastRuntime) {
+            this.updateStatus('Disconnected — runtime unavailable', 'error');
+            return;
+        }
+        const presentation = this.runtimePresentation(this.lastRuntime);
+        const staleClass = presentation.className === 'error' ? 'error' : 'warning';
+        this.updateStatus(`${presentation.text} — transport disconnected/stale`, staleClass);
+    }
     
     startPolling() {
         // Poll state frequently for smooth animation
@@ -297,11 +379,17 @@ class CartPoleVisualizer {
                 const response = await fetch('/state');
                 if (response.ok) {
                     const data = await response.json();
+                    if (!this.validateRuntime(data.runtime)) {
+                        this.markTransportStale();
+                        return;
+                    }
                     this.updateDisplay(data);
-                    this.updateStatus('Training in progress...', 'success');
+                    this.renderRuntime(data.runtime);
+                } else {
+                    this.markTransportStale();
                 }
             } catch (error) {
-                this.updateStatus('Connection error: ' + error.message, 'error');
+                this.markTransportStale();
             }
         }, 100);
         
