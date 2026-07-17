@@ -26,6 +26,72 @@ h3 {
     margin-bottom: 10px;
 }
 
+.runtime-panel {
+    margin-bottom: 24px;
+    padding: 18px 20px;
+    border: 1px solid #bdc3c7;
+    border-left: 5px solid #7f8c8d;
+    border-radius: 6px;
+    background-color: #f8f9fa;
+}
+
+.runtime-panel h2 {
+    margin: 0 0 12px;
+    font-size: 1.1rem;
+    color: #2c3e50;
+}
+
+.runtime-panel.success {
+    border-left-color: #27ae60;
+}
+
+.runtime-panel.warning {
+    border-left-color: #b9770e;
+}
+
+.runtime-panel.error {
+    border-left-color: #e74c3c;
+}
+
+.runtime-details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 12px;
+    margin: 0;
+}
+
+.runtime-details div {
+    min-width: 0;
+}
+
+.runtime-details dt {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #5d6d7e;
+}
+
+.runtime-details dd {
+    overflow-wrap: anywhere;
+    margin: 3px 0 0;
+    font-family: 'Courier New', monospace;
+    font-weight: 600;
+}
+
+.fallback-badge {
+    display: inline-block;
+    margin-top: 12px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: #f39c12;
+    color: #1c2833;
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.fallback-badge[hidden] {
+    display: none;
+}
+
 .info-panel {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -111,6 +177,14 @@ canvas {
 
 .status.success {
     background-color: #27ae60;
+}
+
+.status.neutral {
+    background-color: #5d6d7e;
+}
+
+.status.warning {
+    background-color: #b9770e;
 }
 
 @media (max-width: 768px) {

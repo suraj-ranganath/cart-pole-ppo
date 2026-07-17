@@ -16,6 +16,75 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 
+def _model_identity(model_path, example_mode):
+    """Build safe, displayable model metadata from the configured artifact."""
+    identifier = os.path.basename(model_path.replace('\\', '/')) or None
+    extension = os.path.splitext(identifier or '')[1].lower().lstrip('.')
+    model_format = extension if extension in {'pth', 'pt', 'onnx'} else None
+
+    if model_format == 'onnx':
+        backend = 'onnxruntime'
+        try:
+            import onnxruntime as ort
+            qnn_available = 'QNNExecutionProvider' in ort.get_available_providers()
+        except ImportError:
+            qnn_available = False
+        provider = 'qnn' if qnn_available else 'cpu'
+        backend_fallback = not qnn_available
+    elif model_format == 'pt':
+        backend, provider, backend_fallback = 'torchscript', 'cpu', False
+    else:
+        backend, provider, backend_fallback = 'pytorch', 'cpu', False
+
+    return {
+        'identifier': identifier,
+        'format': model_format,
+        'backend': backend,
+        'provider': provider,
+        'backendFallback': backend_fallback if example_mode else False,
+    }
+
+
+def _set_runtime(runtime, lifecycle, load_health=None, inference_health=None):
+    """Advance the authoritative runtime sequence and lifecycle atomically enough for polling."""
+    runtime['sequence'] += 1
+    runtime['lifecycle'] = lifecycle
+    if load_health is not None:
+        runtime['health']['load'] = load_health
+    if inference_health is not None:
+        runtime['health']['inference'] = inference_health
+
+
+class RuntimeState(dict):
+    """Shared metrics that mark the runtime healthy only after its first real step."""
+
+    def update(self, *args, **kwargs):
+        values = dict(*args, **kwargs)
+        super().update(values)
+        runtime = self.get('runtime')
+        step_fields = {'position', 'velocity', 'angle', 'angular_velocity'}
+        if (runtime and step_fields.issubset(values)
+                and runtime['lifecycle'] == 'initializing'):
+            _set_runtime(runtime, 'running', 'healthy', 'healthy')
+
+
+def _runtime_target(target, runtime, running_flag):
+    """Keep thread lifecycle failures visible in the browser contract."""
+    def run(*args):
+        try:
+            target(*args)
+        except Exception:
+            _set_runtime(runtime, 'failed', 'failed', 'failed')
+            raise
+        else:
+            if running_flag['value']:
+                _set_runtime(runtime, 'failed', 'failed', 'failed')
+            else:
+                _set_runtime(runtime, 'stopped', 'stopped', 'stopped')
+
+    return run
+
+
 def main():
     # Load configuration
     config = load_config()
@@ -24,7 +93,19 @@ def main():
     example_mode = config['training'].get('example_mode', False)
     
     # Global variables for Flask endpoints and shared state
-    current_state = {"position": 0, "velocity": 0, "angle": 0, "angular_velocity": 0, "reward": 0, "episode": 0, "timestep": 0}
+    configured_model_path = (
+        config['training'].get('example_model_path', 'example/model.pth')
+        if example_mode else config['training']['model_save_path']
+    )
+    runtime = {
+        'contract': 'cart-pole.runtime.v1',
+        'sequence': 0,
+        'mode': 'example' if example_mode else 'training',
+        'lifecycle': 'initializing',
+        'model': _model_identity(configured_model_path, example_mode),
+        'health': {'load': 'pending', 'inference': 'pending'},
+    }
+    current_state = RuntimeState({"position": 0, "velocity": 0, "angle": 0, "angular_velocity": 0, "reward": 0, "episode": 0, "timestep": 0, "runtime": runtime})
     reward_history = deque(maxlen=1000)  # Default maxlen, will be updated in main
     episode_rewards = deque(maxlen=100)  # Default maxlen, will be updated in main
     running_flag = {'value': True}  # Use dict so it's mutable and shared
@@ -58,7 +139,7 @@ def main():
         episode_rewards.extend(example_rewards)
           # Start example mode in a separate thread
         training_thread = threading.Thread(
-            target=example_mode_loop,
+            target=_runtime_target(example_mode_loop, runtime, running_flag),
             args=(env, agent, config['training']['simulation_speed'], example_model_path, current_state, running_flag, config),
             daemon=False
         )
@@ -116,7 +197,7 @@ def main():
         
         # Start training in a separate thread
         training_thread = threading.Thread(
-            target=training_loop, 
+            target=_runtime_target(training_loop, runtime, running_flag),
             args=(env, agent, config['training']['simulation_speed'], config['logging']['episode_summary_frequency'], config['ppo']['update_frequency'], model_save_path, save_frequency, config['training']['solved_reward_threshold'], config['training']['solved_episodes_window'], config['training']['stop_when_solved'], current_state, reward_history, episode_rewards, running_flag),
             daemon=False  # Don't make it a daemon so it can run properly
         )

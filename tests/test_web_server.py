@@ -10,7 +10,138 @@ from unittest.mock import patch, mock_open
 from web_server import create_app
 
 
+def runtime_envelope(mode='training', lifecycle='running', identifier='model.pth',
+                     model_format='pth', backend='pytorch', provider='cpu',
+                     backend_fallback=False, sequence=1, load_health='healthy',
+                     inference_health='healthy'):
+    return {
+        'contract': 'cart-pole.runtime.v1',
+        'sequence': sequence,
+        'mode': mode,
+        'lifecycle': lifecycle,
+        'model': {
+            'identifier': identifier,
+            'format': model_format,
+            'backend': backend,
+            'provider': provider,
+            'backendFallback': backend_fallback,
+        },
+        'health': {'load': load_health, 'inference': inference_health},
+    }
+
+
 class TestWebServer:
+
+    @pytest.mark.parametrize('mode', ['training', 'example'])
+    @pytest.mark.parametrize(
+        'lifecycle',
+        ['initializing', 'ready', 'running', 'degraded', 'failed', 'stopped'],
+    )
+    def test_state_endpoint_serves_versioned_runtime_contract(
+        self, mock_shared_state, mode, lifecycle
+    ):
+        """Both modes expose every declared lifecycle without client inference."""
+        current_state, reward_history, episode_rewards, _ = mock_shared_state
+        current_state['runtime'] = runtime_envelope(mode=mode, lifecycle=lifecycle)
+        app = create_app(current_state, reward_history, episode_rewards)
+
+        with app.test_client() as client:
+            response = client.get('/state')
+
+        assert response.status_code == 200
+        assert response.get_json()['runtime']['mode'] == mode
+        assert response.get_json()['runtime']['lifecycle'] == lifecycle
+
+    def test_state_endpoint_preserves_safe_model_identity(self, mock_shared_state):
+        current_state, reward_history, episode_rewards, _ = mock_shared_state
+        current_state['runtime'] = runtime_envelope(
+            mode='example', identifier='cartpole.onnx', model_format='onnx',
+            backend='onnxruntime', provider='cpu', backend_fallback=True,
+        )
+        app = create_app(current_state, reward_history, episode_rewards)
+
+        with app.test_client() as client:
+            runtime = client.get('/state').get_json()['runtime']
+
+        assert runtime['model'] == {
+            'identifier': 'cartpole.onnx',
+            'format': 'onnx',
+            'backend': 'onnxruntime',
+            'provider': 'cpu',
+            'backendFallback': True,
+        }
+
+    @pytest.mark.parametrize(
+        'identifier',
+        ['/srv/models/model.pth', r'C:\\models\\model.pth', '../model.pth'],
+    )
+    def test_state_endpoint_rejects_path_identifiers(self, mock_shared_state, identifier):
+        current_state, reward_history, episode_rewards, _ = mock_shared_state
+        current_state['runtime'] = runtime_envelope(identifier=identifier)
+        app = create_app(current_state, reward_history, episode_rewards)
+
+        with app.test_client() as client:
+            response = client.get('/state')
+
+        assert response.status_code == 500
+        assert response.get_json() == {'error': 'invalid runtime state'}
+        assert identifier not in response.get_data(as_text=True)
+
+    @pytest.mark.parametrize(
+        ('field', 'value'),
+        [('mode', 'demo'), ('lifecycle', 'unknown')],
+    )
+    def test_state_endpoint_rejects_unknown_runtime_enums(
+        self, mock_shared_state, field, value
+    ):
+        current_state, reward_history, episode_rewards, _ = mock_shared_state
+        current_state['runtime'] = runtime_envelope()
+        current_state['runtime'][field] = value
+        app = create_app(current_state, reward_history, episode_rewards)
+
+        with app.test_client() as client:
+            response = client.get('/state')
+
+        assert response.status_code == 500
+
+    def test_runtime_sequence_advances_on_transport_recovery(self, mock_shared_state):
+        current_state, reward_history, episode_rewards, _ = mock_shared_state
+        current_state['runtime'] = runtime_envelope(sequence=12)
+        app = create_app(current_state, reward_history, episode_rewards)
+
+        with app.test_client() as client:
+            first = client.get('/state').get_json()['runtime']['sequence']
+            second = client.get('/state').get_json()['runtime']['sequence']
+
+        assert first == 12
+        assert second == 13
+
+    def test_runtime_header_and_renderer_cover_accessible_contract(self):
+        with open('src/visualization/index.html', 'r') as html_file:
+            html = html_file.read()
+        with open('src/visualization/visualization.js', 'r') as script_file:
+            script = script_file.read()
+
+        assert '<title>Cart-Pole PPO Runtime</title>' in html
+        assert '<h1>Cart-Pole PPO Runtime</h1>' in html
+        for element_id in (
+            'runtime-mode', 'runtime-lifecycle', 'model-identifier',
+            'model-format', 'model-backend',
+        ):
+            assert f'id="{element_id}"' in html
+        assert 'aria-live="polite"' in html
+        for text in (
+            "initializing: { text: 'Initializing'",
+            "ready: { text: `${mode} ready`",
+            "runtime.mode === 'training' ? 'Training in progress' : 'Example running'",
+            "degraded: { text: `${mode} degraded`",
+            "failed: { text: `${mode} failed`",
+            "stopped: { text: `${mode} stopped`",
+            'transport disconnected/stale',
+        ):
+            assert text in script
+        for semantic_class in ('neutral', 'success', 'warning', 'error'):
+            assert f"className: '{semantic_class}'" in script
     
     def test_create_app(self, mock_shared_state):
         """Test Flask app creation."""
